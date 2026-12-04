@@ -18,6 +18,8 @@ import { direction,position,readSeed } from './forecast/sensitivity.js';
 import { synthetic } from './forecast/sample.js';
 import { risk } from './forecast/hazard.js';
 import { ensemble,members,paired } from './sensors/uncertainty.js';
+import { readReviewRequest,reviewPairing,readSubmission,diffReviews } from './sensors/paired.js';
+import { saveReview,readReviewBundle,updateReview,reproduceReview } from './storage/reviews.js';
 import { byRegion,byValue,readBands,readGroups } from './sensors/verify.js';
 import { readRules } from './fit/calibrate.js';
 import { continueFit,persistFit,resumeFrom } from './storage/training.js';
@@ -138,6 +140,38 @@ const operators={
     return d.compare===undefined?ensemble(task,incoming,level):
       {changes:paired(task,incoming,members(d.compare),level)};
   },
+  async review(args:string[]) {
+    count(args,1,3);
+    const requestDoc=await parseFile(args[0]);
+    const request=readReviewRequest(requestDoc,members);
+    // 形态：review REQUEST | review REQUEST SUBMISSIONS OUTPUT | review REQUEST OUTPUT(仅重算后封存)
+    const hasSubmissions=args.length===3;
+    const output=args.length===3?args[2]:args.length===2?args[1]:undefined;
+    const submissionDocs=hasSubmissions
+      ?(object(await parseFile(args[1]!),['submissions']).submissions as unknown[])
+      :[];
+    const result=reviewPairing(request,submissionDocs.map(readSubmission));
+    if(output!==undefined) {
+      await saveReview(output,requestDoc,submissionDocs.map((submission,i)=>({revision:i+1,submission})));
+    }
+    return result;
+  },
+  async 'review-update'(args:string[]) {
+    count(args,2,3);
+    const streamDoc=object(await parseFile(args[1]),['submissions']);
+    const stream=(streamDoc.submissions as unknown[]).map((submission,i)=>({revision:i+1,submission}));
+    return updateReview(args[0],stream,args[2]);
+  },
+  async 'review-replay'(args:string[]) {
+    count(args,1);
+    return reproduceReview(args[0]);
+  },
+  async 'review-diff'(args:string[]) {
+    count(args,2);
+    const a=(await readReviewBundle(args[0])).review;
+    const b=(await readReviewBundle(args[1])).review;
+    return diffReviews(a,b);
+  },
   async assess(args:string[]) {
     count(args,2);
     const task=scenario(await parseFile(args[0]));
@@ -183,6 +217,10 @@ export async function main(argv:string[]) {
         'windows INPUT REQUEST                   汇总区域时间窗',
         'regions INPUT REQUEST                   细分并定位落冰风险区',
         'ensemble INPUT REQUEST                  多个参数成员及成对比较',
+        'review REQUEST [SUBMISSIONS OUTPUT]   同成员比对，按登记权重汇总共同条件',
+        'review-update BUNDLE SUBMISSIONS [OUT]  并入迟报或更正，保留旧结论并标出改变项',
+        'review-replay BUNDLE                    用同版材料独立复算比对制品',
+        'review-diff BUNDLE-A BUNDLE-B           比较两版同请求审查的判断变化',
         'assess INPUT REQUEST                    独立观测差异统计',
         'mosaic INPUT OUTPUT                     整合观测网格',
       ].join('\n'));
